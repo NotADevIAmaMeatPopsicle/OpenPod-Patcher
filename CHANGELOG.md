@@ -1,18 +1,16 @@
 # Changelog
 
-All notable changes to **Pod-Patcher** are recorded in this file.
+All notable changes to **OpenPod Patcher** are recorded in this file.
 
 ## [Unreleased]
 
 ### Added
-- **OpenPod (`v1.0.0`) in Android TV App Picker (`src/catalog.rs`):** Added the standalone Android TV `openpod-tv.apk` (`io.openpod.tv`, `NotADevIAmaMeatPopsicle/OpenPod`) under Utilities & Casting, bringing the curated Android TV catalog to 34 apps.
-- **Full-scale HDMI media volume (`src/backend.rs`):** `opt_tv_perf_ui` now sets `STREAM_MUSIC` volume to `15/15` (`0 dB`) during TV provisioning to match `Solstice-Pod-Android`.
+- **OpenPod Conference (`v1.0.0`) in Android TV App Picker (`src/catalog.rs`):** Added the standalone Android TV `openpod-tv.apk` (`io.openpod.tv`, `NotADevIAmaMeatPopsicle/OpenPod-Conference`) under Utilities & Casting, bringing the curated Android TV catalog to 34 apps.
+- **Full-scale HDMI media volume (`src/backend.rs`):** `opt_tv_perf_ui` now sets `STREAM_MUSIC` volume to `15/15` (`0 dB`) during TV provisioning to match `OpenPod-Android`.
 
 ### Changed
-- **Removed legacy Linux OpenPod entries (`src/linux_catalog.rs`):** Removed the deprecated `openpod` Linux server and `openpod-fleet` entries now that `OpenPod` (`v1.0.0`) ships as a standalone Android TV APK, bringing the Linux Apps & Docker catalog to 20 items.
-
-### Fixed
-- Replaced the leftover `Solstice-Pod-Tool/0.1` HTTP `User-Agent` in `download_to_file` (`src/catalog.rs`) with `USER_AGENT` (`Pod-Patcher/<version>`).
+- **Unified OpenPod suite branding (`src/main.rs`, `src/catalog.rs`, `assets/icon.png`, `assets/icon.ico`, `README.md`):** Renamed app title and documentation to **OpenPod Patcher**, updated the app icon to the shared **OpenPod** seed-pod mark, updated the HTTP `User-Agent` to `OpenPod-Patcher/<version>`, and updated cross-project links to **OpenPod Hub**, **OpenPod Android**, **OpenPod Linux**, and **OpenPod Conference**.
+- **Removed legacy Linux OpenPod entries (`src/linux_catalog.rs`):** Removed the deprecated `openpod` Linux server and `openpod-fleet` entries now that `OpenPod Conference` (`v1.0.0`) ships as a standalone Android TV APK, bringing the Linux Apps & Docker catalog to 20 items.
 
 ## [0.2.2] - 2026-12-08
 

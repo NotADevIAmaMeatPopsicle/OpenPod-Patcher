@@ -202,7 +202,7 @@ impl eframe::App for PodToolApp {
             .resizable(false)
             .show(ctx, |ui| {
                 ui.add_space(10.0);
-                ui.label(RichText::new("Pod Patcher").size(18.0).strong().color(moss));
+                ui.label(RichText::new("OpenPod Patcher").size(18.0).strong().color(moss));
                 ui.label(RichText::new("Solstice Pod Gen3 (SP8096)").size(11.5).weak());
                 ui.add_space(10.0);
 
@@ -956,7 +956,7 @@ fn load_app_icon() -> Option<egui::IconData> {
 
 fn main() -> eframe::Result<()> {
     let mut vp = egui::ViewportBuilder::default()
-        .with_title("Pod Patcher")
+        .with_title("OpenPod Patcher")
         .with_inner_size([1080.0, 760.0])
         .with_min_inner_size([880.0, 620.0]);
     if let Some(icon) = load_app_icon() {
@@ -967,7 +967,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Pod Patcher",
+        "OpenPod Patcher",
         options,
         Box::new(|cc| Ok(Box::new(PodToolApp::new(cc)))),
     )

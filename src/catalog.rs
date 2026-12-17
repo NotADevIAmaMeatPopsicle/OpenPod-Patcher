@@ -521,7 +521,7 @@ pub fn catalog() -> Vec<CatalogApp> {
         },
         CatalogApp {
             id: "openpod",
-            name: "OpenPod",
+            name: "OpenPod Conference",
             category: "Utilities & Casting",
             desc: "Local Android TV wireless screen sharing, scan-and-join QR, markup, signage, and MQTT (SP8096 native).",
             package: "io.openpod.tv",
@@ -530,14 +530,14 @@ pub fn catalog() -> Vec<CatalogApp> {
             popularity: "SP8096 Native",
             vanilla_default: false,
             source: AppSource::GitHub {
-                repo: "NotADevIAmaMeatPopsicle/OpenPod",
+                repo: "NotADevIAmaMeatPopsicle/OpenPod-Conference",
                 asset_regex: r"openpod-tv\.apk$",
             },
         },
     ]
 }
 
-const USER_AGENT: &str = concat!("Pod-Patcher/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("OpenPod-Patcher/", env!("CARGO_PKG_VERSION"));
 
 pub fn resolve_download_url(app: &CatalogApp) -> Result<String, String> {
     match &app.source {
@@ -646,7 +646,7 @@ mod tests {
         assert_eq!(openpod.package, "io.openpod.tv");
         match &openpod.source {
             AppSource::GitHub { repo, asset_regex } => {
-                assert_eq!(*repo, "NotADevIAmaMeatPopsicle/OpenPod");
+                assert_eq!(*repo, "NotADevIAmaMeatPopsicle/OpenPod-Conference");
                 assert_eq!(*asset_regex, r"openpod-tv\.apk$");
             }
             other => panic!("unexpected openpod source: {:?}", other),

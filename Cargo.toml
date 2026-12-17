@@ -2,7 +2,7 @@
 name = "pod-patcher"
 version = "0.2.2"
 edition = "2021"
-description = "Pod Patcher: cross-platform native flasher, upgrader, app picker, and backup/restore tool for Mersive Solstice Pod Gen3 (SP8096)"
+description = "OpenPod Patcher: cross-platform native flasher, upgrader, app picker, and backup/restore tool for Mersive Solstice Pod Gen3 (SP8096)"
 license = "Apache-2.0"
 
 [[bin]]
