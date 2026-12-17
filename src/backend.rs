@@ -67,6 +67,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub opt_usb_mtp: bool,
     #[serde(default)]
+    pub opt_custom_bootscreen: bool,
+    #[serde(default)]
+    pub bootanimation_path: String,
+    #[serde(default)]
     pub last_wifi_adb_ip: String,
 }
 
@@ -90,6 +94,8 @@ impl Default for AppConfig {
             opt_tv_perf_ui: true,
             opt_wifi_adb: false,
             opt_usb_mtp: false,
+            opt_custom_bootscreen: false,
+            bootanimation_path: String::new(),
             last_wifi_adb_ip: String::new(),
         }
     }
@@ -836,6 +842,11 @@ fn provision_pod(
         }
     }
 
+    if cfg.opt_custom_bootscreen && !cfg.bootanimation_path.trim().is_empty() {
+        let zip = PathBuf::from(cfg.bootanimation_path.trim());
+        install_bootanimation(state, adb, serial, &zip)?;
+    }
+
     if install_apps {
         let apks_dir = Path::new(&cfg.apks_dir);
         if apks_dir.is_dir() {
@@ -1487,4 +1498,193 @@ pub fn spawn_linux_software_job(
         })();
         finish_job(&state, res);
     });
+}
+
+const POD_BOOTANIM_TARGET: &str = "/system/product/media/bootanimation.zip";
+const POD_BOOTANIM_BACKUP: &str = "/system/product/media/bootanimation.zip.bak";
+const POD_BOOTANIM_TMP: &str = "/data/local/tmp/openpod-bootanimation.zip";
+
+pub fn validate_bootanimation_zip(path: &Path) -> Result<u64, String> {
+    if !path.is_file() {
+        return Err(format!("Bootscreen file not found: {}", path.display()));
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+    if meta.len() < 22 {
+        return Err(format!("Bootscreen file is too small to be a valid ZIP: {}", path.display()));
+    }
+    let mut f = File::open(path).map_err(|e| format!("Cannot open {}: {}", path.display(), e))?;
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic)
+        .map_err(|e| format!("Cannot read ZIP header from {}: {}", path.display(), e))?;
+    if &magic != b"PK\x03\x04" {
+        return Err("Selected bootscreen file is not a valid Android bootanimation.zip archive.".into());
+    }
+    Ok(meta.len())
+}
+
+fn install_bootanimation(
+    state: &Arc<Mutex<SharedState>>,
+    adb: &Path,
+    serial: &str,
+    zip_path: &Path,
+) -> Result<(), String> {
+    let bytes = validate_bootanimation_zip(zip_path)?;
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    set_step(state, 0.72, format!("Installing custom bootscreen ({:.1} MiB)...", mb));
+    state.lock().unwrap().push_log(
+        LogLevel::Info,
+        format!("Requesting ADB root on {} for bootanimation install...", serial),
+    );
+    let _ = run_capture(adb, &["-s", serial, "root"]);
+    let _ = run_capture(adb, &["-s", serial, "wait-for-device"]);
+    thread::sleep(Duration::from_secs(1));
+
+    set_step(state, 0.78, "Pushing bootanimation.zip to Pod...");
+    run_stream(
+        state,
+        adb,
+        &["-s", serial, "push", &zip_path.to_string_lossy(), POD_BOOTANIM_TMP],
+    )?;
+
+    set_step(state, 0.88, "Installing bootanimation into /system/product/media...");
+    let install_cmd = format!(
+        "set -e; \
+         mount -o rw,remount /; \
+         if [ -f {target} ] && [ ! -f {bak} ]; then cp -a {target} {bak}; fi; \
+         mv -f {tmp} {target}; \
+         chown root:root {target}; \
+         chmod 0644 {target}; \
+         chcon u:object_r:system_file:s0 {target} 2>/dev/null || true; \
+         sync; \
+         mount -o ro,remount / 2>/dev/null || true",
+        target = POD_BOOTANIM_TARGET,
+        bak = POD_BOOTANIM_BACKUP,
+        tmp = POD_BOOTANIM_TMP
+    );
+    let out = run_capture(adb, &["-s", serial, "shell", &install_cmd]);
+    if let Err(e) = out {
+        let _ = run_capture(
+            adb,
+            &[
+                "-s",
+                serial,
+                "shell",
+                &format!("rm -f {}; mount -o ro,remount / 2>/dev/null || true", POD_BOOTANIM_TMP),
+            ],
+        );
+        return Err(format!("Failed installing bootanimation on Pod: {}", e));
+    }
+
+    state.lock().unwrap().push_log(
+        LogLevel::Ok,
+        format!(
+            "Installed custom bootscreen ({:.1} MiB) to {}. Original backed up to {} (reboot to see it).",
+            mb, POD_BOOTANIM_TARGET, POD_BOOTANIM_BACKUP
+        ),
+    );
+    Ok(())
+}
+
+pub fn spawn_install_bootanimation(state: Arc<Mutex<SharedState>>, serial: String, zip_path: PathBuf) {
+    if !begin_job(&state, &format!("Installing custom bootscreen on Pod {}...", serial)) {
+        return;
+    }
+    thread::spawn(move || {
+        let res = (|| -> Result<(), String> {
+            let adb = state
+                .lock()
+                .unwrap()
+                .checks
+                .adb_path
+                .clone()
+                .ok_or("ADB not found. Download Platform Tools first.")?;
+            install_bootanimation(&state, &adb, &serial, &zip_path)
+        })();
+        finish_job(&state, res);
+    });
+}
+
+pub fn spawn_restore_bootanimation(state: Arc<Mutex<SharedState>>, serial: String) {
+    if !begin_job(&state, &format!("Restoring stock bootscreen on Pod {}...", serial)) {
+        return;
+    }
+    thread::spawn(move || {
+        let res = (|| -> Result<(), String> {
+            let adb = state
+                .lock()
+                .unwrap()
+                .checks
+                .adb_path
+                .clone()
+                .ok_or("ADB not found. Download Platform Tools first.")?;
+            set_step(&state, 0.25, "Requesting ADB root...");
+            let _ = run_capture(&adb, &["-s", &serial, "root"]);
+            let _ = run_capture(&adb, &["-s", &serial, "wait-for-device"]);
+            thread::sleep(Duration::from_secs(1));
+
+            set_step(&state, 0.65, "Restoring stock bootanimation.zip...");
+            let restore_cmd = format!(
+                "set -e; \
+                 if [ ! -f {bak} ]; then echo 'NO_BACKUP'; exit 2; fi; \
+                 mount -o rw,remount /; \
+                 cp -a {bak} {target}; \
+                 chown root:root {target}; \
+                 chmod 0644 {target}; \
+                 chcon u:object_r:system_file:s0 {target} 2>/dev/null || true; \
+                 sync; \
+                 mount -o ro,remount / 2>/dev/null || true",
+                target = POD_BOOTANIM_TARGET,
+                bak = POD_BOOTANIM_BACKUP
+            );
+            run_capture(&adb, &["-s", &serial, "shell", &restore_cmd]).map_err(|e| {
+                if e.contains("NO_BACKUP") {
+                    format!("No stock backup found at {} on this Pod.", POD_BOOTANIM_BACKUP)
+                } else {
+                    format!("Failed restoring stock bootscreen: {}", e)
+                }
+            })?;
+            state.lock().unwrap().push_log(
+                LogLevel::Ok,
+                format!("Restored stock bootscreen from {} (reboot to see it).", POD_BOOTANIM_BACKUP),
+            );
+            Ok(())
+        })();
+        finish_job(&state, res);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootanimation_zip_validation_checks_magic_and_size() {
+        let tmp = std::env::temp_dir();
+        let bad = tmp.join("openpod-patcher-bad-bootanim.zip");
+        fs::write(&bad, b"not a zip file at all 1234567890").unwrap();
+        assert!(validate_bootanimation_zip(&bad).is_err());
+        let _ = fs::remove_file(&bad);
+
+        let good = tmp.join("openpod-patcher-good-bootanim.zip");
+        let mut payload = b"PK\x03\x04".to_vec();
+        payload.extend_from_slice(&[0u8; 32]);
+        fs::write(&good, &payload).unwrap();
+        assert_eq!(validate_bootanimation_zip(&good).unwrap(), 36);
+        let _ = fs::remove_file(&good);
+    }
+
+    #[test]
+    fn app_config_defaults_bootscreen_fields_for_legacy_json() {
+        let legacy = r#"{
+            "platform_tools_dir": "",
+            "images_dir": "images",
+            "apks_dir": "apks",
+            "backups_dir": "backups",
+            "wifi_ssid": "",
+            "wifi_password": ""
+        }"#;
+        let cfg: AppConfig = serde_json::from_str(legacy).unwrap();
+        assert!(!cfg.opt_custom_bootscreen);
+        assert!(cfg.bootanimation_path.is_empty());
+    }
 }

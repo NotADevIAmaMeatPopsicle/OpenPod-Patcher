@@ -6,9 +6,10 @@ mod linux_catalog;
 
 use backend::{
     save_config, spawn_app_job, spawn_backup, spawn_download_platform_tools,
-    spawn_install_or_upgrade, spawn_linux_action, spawn_linux_software_job,
-    spawn_linux_ssh_test, spawn_quick_action, spawn_restore, spawn_wifi_adb_connect,
-    start_poller, DeviceMode, JobStatus, LinuxFlavor, LogLevel, SharedState,
+    spawn_install_bootanimation, spawn_install_or_upgrade, spawn_linux_action,
+    spawn_linux_software_job, spawn_linux_ssh_test, spawn_quick_action, spawn_restore,
+    spawn_restore_bootanimation, spawn_wifi_adb_connect, start_poller, DeviceMode, JobStatus,
+    LinuxFlavor, LogLevel, SharedState,
 };
 use catalog::catalog;
 use linux_catalog::{build_linux_provision_script, linux_catalog, LinuxItemKind};
@@ -646,6 +647,92 @@ impl eframe::App for PodToolApp {
                                 }
                             });
                         });
+
+                        ui.add_space(10.0);
+                        card_frame(dark).show(ui, |ui| {
+                            ui.label(RichText::new("Custom Bootscreen (bootanimation.zip)").size(15.0).strong());
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("Install the updated OpenPod boot animation (or any valid Android bootanimation.zip) to /system/product/media/bootanimation.zip. Keeps a one-time backup of the stock animation on the Pod.").weak());
+                            ui.add_space(8.0);
+
+                            let mut boot_path_now = String::new();
+                            {
+                                let mut s = self.state.lock().unwrap();
+                                let mut changed = false;
+                                changed |= ui
+                                    .checkbox(
+                                        &mut s.config.opt_custom_bootscreen,
+                                        "Apply custom bootscreen automatically during Clean Install / Upgrade / Provision",
+                                    )
+                                    .changed();
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut s.config.bootanimation_path)
+                                                .hint_text("Select bootanimation.zip...")
+                                                .desired_width(430.0),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                    if ui.button("Browse .zip...").clicked() {
+                                        if let Some(file) = rfd::FileDialog::new()
+                                            .add_filter("Android Boot Animation", &["zip"])
+                                            .pick_file()
+                                        {
+                                            s.config.bootanimation_path = file.to_string_lossy().to_string();
+                                            s.config.opt_custom_bootscreen = true;
+                                            changed = true;
+                                        }
+                                    }
+                                    if !s.config.bootanimation_path.is_empty() && ui.button("Clear").clicked() {
+                                        s.config.bootanimation_path.clear();
+                                        s.config.opt_custom_bootscreen = false;
+                                        changed = true;
+                                    }
+                                });
+                                boot_path_now = s.config.bootanimation_path.trim().to_string();
+                                if changed {
+                                    save_config(&s.config);
+                                }
+                            }
+
+                            ui.add_space(8.0);
+                            let is_android = active_dev.as_ref().map(|d| d.mode == DeviceMode::Android).unwrap_or(false);
+                            let has_zip = !boot_path_now.is_empty() && PathBuf::from(&boot_path_now).is_file();
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        !busy && is_android && has_zip,
+                                        egui::Button::new(RichText::new("Install Bootscreen Now (ADB)").color(Color32::WHITE))
+                                            .fill(moss)
+                                            .min_size(Vec2::new(210.0, 32.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    if let Some(ref d) = active_dev {
+                                        spawn_install_bootanimation(
+                                            Arc::clone(&self.state),
+                                            d.serial.clone(),
+                                            PathBuf::from(&boot_path_now),
+                                        );
+                                    }
+                                }
+                                if ui
+                                    .add_enabled(
+                                        !busy && is_android,
+                                        egui::Button::new("Restore Stock Bootscreen").min_size(Vec2::new(175.0, 32.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    if let Some(ref d) = active_dev {
+                                        spawn_restore_bootanimation(Arc::clone(&self.state), d.serial.clone());
+                                    }
+                                }
+                            });
+                        });
                     }
                     Tab::Apps => {
                         if self.os_target == OsTarget::LinuxDesktop || self.os_target == OsTarget::LinuxServer {
@@ -921,6 +1008,23 @@ impl eframe::App for PodToolApp {
                             row(ui, "Platform Tools Folder (optional; leave blank for auto-detect/download)", &mut s.config.platform_tools_dir);
                             row(ui, "TV APKs Folder (used by App Picker & Clean Install)", &mut s.config.apks_dir);
                             row(ui, "Backups Folder", &mut s.config.backups_dir);
+
+                            ui.label(RichText::new("Custom Bootscreen (optional bootanimation.zip)").size(12.0).strong());
+                            ui.horizontal(|ui| {
+                                if ui.add(egui::TextEdit::singleline(&mut s.config.bootanimation_path).desired_width(460.0)).changed() {
+                                    changed = true;
+                                }
+                                if ui.button("Browse .zip...").clicked() {
+                                    if let Some(file) = rfd::FileDialog::new()
+                                        .add_filter("Android Boot Animation", &["zip"])
+                                        .pick_file()
+                                    {
+                                        s.config.bootanimation_path = file.to_string_lossy().to_string();
+                                        changed = true;
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
 
                             ui.label(RichText::new("Optional Wi-Fi SSID (auto-connect after install)").size(12.0).strong());
                             if ui.add(egui::TextEdit::singleline(&mut s.config.wifi_ssid).desired_width(300.0)).changed() {
