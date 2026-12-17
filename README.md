@@ -22,7 +22,7 @@ Companion GUI tool for **[OpenPod Hub](https://notadeviamameatpopsicle.github.io
 
 ## Download
 
-Grab the latest prebuilt single-file executable (Windows x64, macOS Apple Silicon, Linux x64) and `SHA256SUMS.txt` from **[OpenPod Patcher Releases](https://github.com/NotADevIAmaMeatPopsicle/OpenOpenPod-Patcher/releases/latest)** (see **[CHANGELOG.md](CHANGELOG.md)** for release history).
+Grab the latest prebuilt single-file executable (Windows x64, macOS Apple Silicon, Linux x64) and `SHA256SUMS.txt` from **[OpenPod Patcher Releases](https://github.com/NotADevIAmaMeatPopsicle/OpenPod-Patcher/releases/latest)** (see **[CHANGELOG.md](CHANGELOG.md)** for release history).
 
 > **Unsigned Binary Note:** Prebuilt release binaries are open-source and unsigned (no paid Authenticode or Apple Developer certificate).
 > - **Windows:** If Microsoft Defender SmartScreen shows *"Windows protected your PC"*, click **More info -> Run anyway** (or build from source below).
