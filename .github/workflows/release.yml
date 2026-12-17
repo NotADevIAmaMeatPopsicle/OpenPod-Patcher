@@ -1,4 +1,4 @@
-name: Build & Release Pod Patcher
+name: Build & Release OpenPod Patcher
 
 on:
   push:

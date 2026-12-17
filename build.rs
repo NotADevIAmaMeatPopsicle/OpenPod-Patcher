@@ -3,8 +3,8 @@ fn main() {
     {
         let mut res = winres::WindowsResource::new();
         res.set_icon("assets/icon.ico");
-        res.set("ProductName", "Pod Patcher");
-        res.set("FileDescription", "Pod Patcher - Solstice Pod Gen3 Flasher and Manager");
+        res.set("ProductName", "OpenPod Patcher");
+        res.set("FileDescription", "OpenPod Patcher - Solstice Pod Gen3 Flasher and Manager");
         let _ = res.compile();
     }
 }

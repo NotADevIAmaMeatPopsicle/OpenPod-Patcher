@@ -58,10 +58,12 @@ struct PodToolApp {
     restore_sensitive: bool,
     confirm_sensitive: bool,
     show_logs: bool,
+    brand_icon: Option<egui::TextureHandle>,
 }
 
 impl PodToolApp {
-    fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let brand_icon = load_brand_texture(&cc.egui_ctx);
         let state = Arc::new(Mutex::new(SharedState::new()));
         start_poller(Arc::clone(&state));
         let mut selected_app_ids = HashSet::new();
@@ -100,6 +102,7 @@ impl PodToolApp {
             restore_sensitive: false,
             confirm_sensitive: false,
             show_logs: true,
+            brand_icon,
         }
     }
 
@@ -203,7 +206,12 @@ impl eframe::App for PodToolApp {
             .resizable(false)
             .show(ctx, |ui| {
                 ui.add_space(10.0);
-                ui.label(RichText::new("OpenPod Patcher").size(18.0).strong().color(moss));
+                ui.horizontal(|ui| {
+                    if let Some(ref tex) = self.brand_icon {
+                        ui.add(egui::Image::new((tex.id(), Vec2::splat(26.0))));
+                    }
+                    ui.label(RichText::new("OpenPod Patcher").size(18.0).strong().color(moss));
+                });
                 ui.label(RichText::new("Solstice Pod Gen3 (SP8096)").size(11.5).weak());
                 ui.add_space(10.0);
 
@@ -1045,6 +1053,18 @@ impl eframe::App for PodToolApp {
             });
         });
     }
+}
+
+fn load_brand_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let bytes = include_bytes!("../assets/icon.png");
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    Some(ctx.load_texture(
+        "openpod_brand_icon",
+        color_image,
+        egui::TextureOptions::LINEAR,
+    ))
 }
 
 fn load_app_icon() -> Option<egui::IconData> {

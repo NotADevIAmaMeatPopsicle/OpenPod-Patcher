@@ -1,6 +1,6 @@
 # Legal & Licensing Notice
 
-**Pod-Patcher** is licensed under the **Apache License 2.0** (see `LICENSE`).
+**OpenPod Patcher** is licensed under the **Apache License 2.0** (see `LICENSE`).
 
 ## What Is NOT Included
 - **No third-party APKs, ROM images, or proprietary firmware blobs** are stored in this repository. All optional apps are downloaded directly from their official upstream releases by the user.
