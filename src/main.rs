@@ -620,6 +620,7 @@ impl eframe::App for PodToolApp {
                                 changed |= ui.checkbox(&mut s.config.opt_hide_battery, "Hide battery icon (wall-powered device)").changed();
                                 changed |= ui.checkbox(&mut s.config.opt_lock_landscape, "Lock landscape orientation for TV").changed();
                                 changed |= ui.checkbox(&mut s.config.opt_hide_status_bar, "Hide phone status bar (immersive.status=*)").changed();
+                                changed |= ui.checkbox(&mut s.config.opt_autohide_taskbar, "Auto-hide bottom taskbar (transient gesture navigation)").changed();
                                 changed |= ui.checkbox(&mut s.config.opt_disable_phone_apps, "Disable 12 leftover phone & stock Mersive apps").changed();
                                 changed |= ui.checkbox(&mut s.config.opt_tv_perf_ui, "Speed up TV animations (0.5x) and disable click sounds").changed();
                                 changed |= ui.checkbox(&mut s.config.opt_usb_mtp, "Enable USB MTP file transfer alongside ADB (opt-in)").changed();

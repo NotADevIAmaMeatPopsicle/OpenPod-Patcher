@@ -5,6 +5,7 @@ All notable changes to **OpenPod Patcher** are recorded in this file.
 ## [Unreleased]
 
 ### Added
+- **Auto-hide bottom taskbar option (`opt_autohide_taskbar`, `src/backend.rs`, `src/main.rs`):** Enabled by default in Easy Mode and toggleable in Advanced Mode. Switches Android 15's persistent 3-button taskbar to the auto-hiding transient gesture bar (`com.android.internal.systemui.navbar.gestural`, `navigation_mode=2`, `immersive.full=*` when paired with status bar hiding).
 - **Custom Bootscreen (`bootanimation.zip`) installer & restore (`src/backend.rs`, `src/main.rs`):** Added a `bootanimation.zip` file picker, optional auto-apply during Clean Install / Upgrade / Provision, one-click **Install Bootscreen Now (ADB)** to `/system/product/media/bootanimation.zip` (with ZIP header validation, SELinux context restore, and automatic one-time `.bak` stock backup), and **Restore Stock Bootscreen** over ADB root.
 - **OpenPod Conference (`v1.0.0`) in Android TV App Picker (`src/catalog.rs`):** Added the standalone Android TV `openpod-tv.apk` (`io.openpod.tv`, `NotADevIAmaMeatPopsicle/OpenPod-Conference`) under Utilities & Casting, bringing the curated Android TV catalog to 34 apps.
 - **Full-scale HDMI media volume (`src/backend.rs`):** `opt_tv_perf_ui` now sets `STREAM_MUSIC` volume to `15/15` (`0 dB`) during TV provisioning to match `OpenPod-Android`.

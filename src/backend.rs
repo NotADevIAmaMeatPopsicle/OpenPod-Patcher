@@ -59,6 +59,8 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub opt_hide_status_bar: bool,
     #[serde(default = "default_true")]
+    pub opt_autohide_taskbar: bool,
+    #[serde(default = "default_true")]
     pub opt_disable_phone_apps: bool,
     #[serde(default = "default_true")]
     pub opt_tv_perf_ui: bool,
@@ -90,6 +92,7 @@ impl Default for AppConfig {
             opt_hide_battery: true,
             opt_lock_landscape: true,
             opt_hide_status_bar: true,
+            opt_autohide_taskbar: true,
             opt_disable_phone_apps: true,
             opt_tv_perf_ui: true,
             opt_wifi_adb: false,
@@ -814,8 +817,17 @@ fn provision_pod(
         cmds.push("wm fixed-to-user-rotation enabled");
         cmds.push("wm user-rotation lock 0");
     }
-    if cfg.opt_hide_status_bar {
+    if cfg.opt_hide_status_bar && cfg.opt_autohide_taskbar {
+        cmds.push("settings put global policy_control immersive.full=*");
+    } else if cfg.opt_hide_status_bar {
         cmds.push("settings put global policy_control immersive.status=*");
+    } else if cfg.opt_autohide_taskbar {
+        cmds.push("settings put global policy_control immersive.navigation=*");
+    }
+    if cfg.opt_autohide_taskbar {
+        cmds.push("cmd overlay enable com.android.internal.systemui.navbar.gestural 2>/dev/null || true");
+        cmds.push("settings put secure navigation_mode 2");
+        cmds.push("settings put secure immersive_mode_confirmations confirmed");
     }
     if cfg.opt_tv_perf_ui {
         cmds.push("settings put global window_animation_scale 0.5");
