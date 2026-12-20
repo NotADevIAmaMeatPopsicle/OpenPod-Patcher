@@ -5,7 +5,7 @@ mod catalog;
 mod linux_catalog;
 
 use backend::{
-    save_config, spawn_app_job, spawn_backup, spawn_download_platform_tools,
+    save_config, spawn_aot_optimize, spawn_app_job, spawn_backup, spawn_download_platform_tools,
     spawn_install_bootanimation, spawn_install_or_upgrade, spawn_linux_action,
     spawn_linux_software_job, spawn_linux_ssh_test, spawn_quick_action, spawn_restore,
     spawn_restore_bootanimation, spawn_wifi_adb_connect, start_poller, DeviceMode, JobStatus,
@@ -623,6 +623,7 @@ impl eframe::App for PodToolApp {
                                 changed |= ui.checkbox(&mut s.config.opt_autohide_taskbar, "Auto-hide bottom taskbar (transient gesture navigation)").changed();
                                 changed |= ui.checkbox(&mut s.config.opt_disable_phone_apps, "Disable 12 leftover phone & stock Mersive apps").changed();
                                 changed |= ui.checkbox(&mut s.config.opt_tv_perf_ui, "Speed up TV animations (0.5x) and disable click sounds").changed();
+                                changed |= ui.checkbox(&mut s.config.opt_aot_optimize, "Run ART AOT app optimization (speed-profile) after install").changed();
                                 changed |= ui.checkbox(&mut s.config.opt_usb_mtp, "Enable USB MTP file transfer alongside ADB (opt-in)").changed();
                                 changed |= ui.checkbox(&mut s.config.opt_wifi_adb, "Enable Wireless ADB on port 5555 (opt-in; opens LAN debugging)").changed();
                                 if changed {
@@ -645,6 +646,11 @@ impl eframe::App for PodToolApp {
                                 if ui.add_enabled(!busy && has_dev, egui::Button::new(RichText::new("Upgrade OS (Keep Data)").color(Color32::WHITE)).fill(pond).min_size(Vec2::new(180.0, 34.0))).clicked() {
                                     if let Some(ref d) = active_dev {
                                         spawn_install_or_upgrade(Arc::clone(&self.state), d.serial.clone(), d.mode.clone(), false, false, false);
+                                    }
+                                }
+                                if ui.add_enabled(!busy && is_android, egui::Button::new("Optimize Apps (ART AOT)").min_size(Vec2::new(175.0, 34.0))).clicked() {
+                                    if let Some(ref d) = active_dev {
+                                        spawn_aot_optimize(Arc::clone(&self.state), d.serial.clone());
                                     }
                                 }
                                 if cfg_snap.advanced_mode {

@@ -64,6 +64,8 @@ pub struct AppConfig {
     pub opt_disable_phone_apps: bool,
     #[serde(default = "default_true")]
     pub opt_tv_perf_ui: bool,
+    #[serde(default = "default_true")]
+    pub opt_aot_optimize: bool,
     #[serde(default)]
     pub opt_wifi_adb: bool,
     #[serde(default)]
@@ -95,6 +97,7 @@ impl Default for AppConfig {
             opt_autohide_taskbar: true,
             opt_disable_phone_apps: true,
             opt_tv_perf_ui: true,
+            opt_aot_optimize: true,
             opt_wifi_adb: false,
             opt_usb_mtp: false,
             opt_custom_bootscreen: false,
@@ -810,6 +813,9 @@ fn provision_pod(
     if cfg.opt_hide_battery {
         cmds.push("settings put secure icon_blacklist battery");
         cmds.push("dumpsys battery set present 0 2>/dev/null || true");
+        cmds.push("dumpsys battery set ac 1 2>/dev/null || true");
+        cmds.push("dumpsys battery set status 5 2>/dev/null || true");
+        cmds.push("dumpsys battery set level 100 2>/dev/null || true");
     }
     if cfg.opt_lock_landscape {
         cmds.push("settings put system accelerometer_rotation 0");
@@ -877,6 +883,19 @@ fn provision_pod(
                 run_stream(state, adb, &["-s", serial, "install", "-r", &apk.to_string_lossy()])?;
             }
         }
+    }
+
+    if cfg.opt_aot_optimize {
+        set_step(state, 0.90, "Running ART AOT app optimization (speed-profile)...");
+        let _ = run_capture(
+            adb,
+            &[
+                "-s",
+                serial,
+                "shell",
+                "cmd package compile -m speed-profile -f -a --secondary-dex 2>/dev/null || true",
+            ],
+        );
     }
 
     let has_proj = run_capture(adb, &["-s", serial, "shell", "pm list packages com.spocky.projengmenu"])
@@ -1658,6 +1677,53 @@ pub fn spawn_restore_bootanimation(state: Arc<Mutex<SharedState>>, serial: Strin
             state.lock().unwrap().push_log(
                 LogLevel::Ok,
                 format!("Restored stock bootscreen from {} (reboot to see it).", POD_BOOTANIM_BACKUP),
+            );
+            Ok(())
+        })();
+        finish_job(&state, res);
+    });
+}
+
+pub fn spawn_aot_optimize(state: Arc<Mutex<SharedState>>, serial: String) {
+    if !begin_job(&state, &format!("Optimizing installed apps (ART AOT) on Pod {}...", serial)) {
+        return;
+    }
+    thread::spawn(move || {
+        let res = (|| -> Result<(), String> {
+            let adb = state
+                .lock()
+                .unwrap()
+                .checks
+                .adb_path
+                .clone()
+                .ok_or("ADB not found. Download Platform Tools first.")?;
+            set_step(&state, 0.15, "Reporting AC power + full battery so ART dexopt can run...");
+            let _ = run_capture(
+                &adb,
+                &[
+                    "-s",
+                    &serial,
+                    "shell",
+                    "dumpsys battery set present 0 2>/dev/null || true; \
+                     dumpsys battery set ac 1 2>/dev/null || true; \
+                     dumpsys battery set status 5 2>/dev/null || true; \
+                     dumpsys battery set level 100 2>/dev/null || true",
+                ],
+            );
+            set_step(&state, 0.45, "Compiling apps ahead-of-time (cmd package compile -m speed-profile -f -a)...");
+            run_stream(
+                &state,
+                &adb,
+                &[
+                    "-s",
+                    &serial,
+                    "shell",
+                    "cmd package compile -m speed-profile -f -a --secondary-dex",
+                ],
+            )?;
+            state.lock().unwrap().push_log(
+                LogLevel::Ok,
+                "ART AOT optimization complete. Installed apps will launch faster and run smoother.",
             );
             Ok(())
         })();
