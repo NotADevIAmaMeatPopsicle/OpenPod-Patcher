@@ -1408,13 +1408,20 @@ impl PodToolApp {
                 for it in &items {
                     by_cat.entry(it.category).or_default().push(it);
                 }
+                let avail = ui.available_width();
+                let cols = if avail >= 1100.0 { 3 } else { 2 };
+                let card_gap = 10.0;
+                let card_w = ((avail - card_gap * (cols as f32 - 1.0)) / cols as f32).max(210.0);
                 for (cname, list) in by_cat {
                     ui.label(RichText::new(cname).size(12.5).strong().color(p.sage));
                     ui.add_space(4.0);
-                    let card_w = ((ui.available_width() - 10.0) / 2.0).max(220.0);
-                    for chunk in list.chunks(2) {
+                    for chunk in list.chunks(cols) {
                         ui.horizontal(|ui| {
-                            for item in chunk {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            for (ci, item) in chunk.iter().enumerate() {
+                                if ci > 0 {
+                                    ui.add_space(card_gap);
+                                }
                                 let mut checked = self.selected_linux_ids.contains(item.id);
                                 egui::Frame::none()
                                     .fill(if checked { p.sage_soft } else { p.surface_soft })
@@ -1441,7 +1448,6 @@ impl PodToolApp {
                                             ui.label(RichText::new(item.desc).size(11.0).color(p.muted));
                                         });
                                     });
-                                ui.add_space(10.0);
                             }
                         });
                         ui.add_space(6.0);
@@ -1526,10 +1532,17 @@ impl PodToolApp {
                 })
                 .collect();
 
-            let card_w = ((ui.available_width() - 10.0) / 2.0).max(220.0);
-            for chunk in filtered.chunks(2) {
+            let avail = ui.available_width();
+            let cols = if avail >= 1100.0 { 3 } else { 2 };
+            let card_gap = 10.0;
+            let card_w = ((avail - card_gap * (cols as f32 - 1.0)) / cols as f32).max(210.0);
+            for chunk in filtered.chunks(cols) {
                 ui.horizontal(|ui| {
-                    for app in chunk {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (ci, app) in chunk.iter().enumerate() {
+                        if ci > 0 {
+                            ui.add_space(card_gap);
+                        }
                         let fpath = apks_dir.join(app.filename);
                         let cached_sz = fs::metadata(&fpath).ok().filter(|m| m.len() > 100_000).map(|m| m.len() as f32 / 1_048_576.0);
                         let mut checked = self.selected_app_ids.contains(app.id);
@@ -1557,7 +1570,6 @@ impl PodToolApp {
                                     ui.label(RichText::new(app.desc).size(11.0).color(p.muted));
                                 });
                             });
-                        ui.add_space(10.0);
                     }
                 });
                 ui.add_space(6.0);
@@ -1753,13 +1765,21 @@ impl PodToolApp {
 
                 ui.add_space(10.0);
                 let opts_now = cfg_snap.boot_convert_opts.clone();
+                let avail = ui.available_width();
+                let cols = if avail >= 1180.0 {
+                    4
+                } else if avail >= 840.0 {
+                    3
+                } else {
+                    2
+                };
                 let card_gap = 12.0;
-                let card_w = ((ui.available_width() - card_gap) / 2.0).max(210.0);
-                for chunk in sdr_posts.chunks(2) {
+                let card_w = ((avail - card_gap * (cols as f32 - 1.0)) / cols as f32).max(200.0);
+                for chunk in sdr_posts.chunks(cols) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         for (ci, post) in chunk.iter().enumerate() {
-                            if ci == 1 {
+                            if ci > 0 {
                                 ui.add_space(card_gap);
                             }
                             white_card(p).inner_margin(Margin::same(10.0)).show(ui, |ui| {
@@ -1767,9 +1787,22 @@ impl PodToolApp {
                                     ui.set_min_width(card_w - 20.0);
                                     ui.set_max_width(card_w - 20.0);
                                     let img_w = card_w - 22.0;
-                                    let img_h = (img_w * 0.5625).min(132.0);
+                                    // True 16:9 height with no squashing cap!
+                                    let img_h = (img_w * 0.5625).round();
                                     if let Some(tex) = self.sdr_textures.get(&post.id) {
-                                        ui.add(egui::Image::new((tex.id(), Vec2::new(img_w, img_h))).rounding(Rounding::same(10.0)));
+                                        let (rect, _) = ui.allocate_exact_size(Vec2::new(img_w, img_h), Sense::hover());
+                                        ui.painter().rect_filled(rect, Rounding::same(10.0), p.surface_soft);
+                                        let tex_sz = tex.size_vec2();
+                                        let src_aspect = if tex_sz.y > 0.0 { tex_sz.x / tex_sz.y } else { 16.0 / 9.0 };
+                                        let dst_aspect = img_w / img_h;
+                                        let uv = if src_aspect > dst_aspect {
+                                            let half = (dst_aspect / src_aspect) * 0.5;
+                                            egui::Rect::from_min_max(egui::pos2(0.5 - half, 0.0), egui::pos2(0.5 + half, 1.0))
+                                        } else {
+                                            let half = (src_aspect / dst_aspect) * 0.5;
+                                            egui::Rect::from_min_max(egui::pos2(0.0, 0.5 - half), egui::pos2(1.0, 0.5 + half))
+                                        };
+                                        ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
                                     } else {
                                         egui::Frame::none().fill(p.surface_soft).rounding(Rounding::same(10.0)).show(ui, |ui| {
                                             ui.allocate_ui(Vec2::new(img_w, img_h), |ui| {
@@ -1780,7 +1813,7 @@ impl PodToolApp {
                                         });
                                     }
                                     ui.add_space(6.0);
-                                    ui.label(RichText::new(truncate_chars(&post.title, 34)).strong().size(12.5).color(p.text));
+                                    ui.label(RichText::new(truncate_chars(&post.title, 30)).strong().size(12.5).color(p.text));
                                     let author = if post.author.is_empty() { "Community" } else { &post.author };
                                     ui.label(
                                         RichText::new(format!("{} • {}s • {} likes", author, post.video_duration, post.likes))
