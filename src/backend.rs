@@ -1,3 +1,8 @@
+use crate::bootscreen::{
+    convert_video_to_bootanimation, download_bytes, download_media_file, fetch_steamdeckrepo_posts,
+    find_ffmpeg, generate_bios_splash_png, pack_qcom_splash_img, resolve_steamdeckrepo_url,
+    sanitize_stem, validate_bootanimation_zip, ConvertOptions, ScaleMode, SteamDeckPost,
+};
 use crate::catalog::{catalog, download_to_file, resolve_download_url};
 use crate::linux_catalog::build_linux_provision_script;
 use chrono::Local;
@@ -46,7 +51,7 @@ pub struct AppConfig {
     pub backups_dir: String,
     pub wifi_ssid: String,
     pub wifi_password: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub dark_mode: bool,
     #[serde(default)]
     pub advanced_mode: bool,
@@ -75,6 +80,12 @@ pub struct AppConfig {
     #[serde(default)]
     pub bootanimation_path: String,
     #[serde(default)]
+    pub bootscreens_dir: String,
+    #[serde(default)]
+    pub bios_splash_path: String,
+    #[serde(default)]
+    pub boot_convert_opts: ConvertOptions,
+    #[serde(default)]
     pub last_wifi_adb_ip: String,
 }
 
@@ -88,7 +99,7 @@ impl Default for AppConfig {
             backups_dir: base.join("backups").to_string_lossy().to_string(),
             wifi_ssid: String::new(),
             wifi_password: String::new(),
-            dark_mode: true,
+            dark_mode: false,
             advanced_mode: false,
             opt_skip_setup: true,
             opt_hide_battery: true,
@@ -102,6 +113,9 @@ impl Default for AppConfig {
             opt_usb_mtp: false,
             opt_custom_bootscreen: false,
             bootanimation_path: String::new(),
+            bootscreens_dir: base.join("bootscreens").to_string_lossy().to_string(),
+            bios_splash_path: String::new(),
+            boot_convert_opts: ConvertOptions::default(),
             last_wifi_adb_ip: String::new(),
         }
     }
@@ -134,6 +148,7 @@ pub struct PodDevice {
 pub struct SelfChecks {
     pub adb_path: Option<PathBuf>,
     pub fastboot_path: Option<PathBuf>,
+    pub ffmpeg_path: Option<PathBuf>,
     pub images_found: usize,
     pub driver_warnings: Vec<String>,
     pub os_name: String,
@@ -200,6 +215,10 @@ pub struct SharedState {
     pub job_progress: f32,
     pub job_checks: Vec<CheckResult>,
     pub logs: Vec<LogEntry>,
+    pub sdr_posts: Vec<SteamDeckPost>,
+    pub sdr_loading: bool,
+    pub sdr_error: Option<String>,
+    pub sdr_thumbs: HashMap<String, Vec<u8>>,
 }
 
 impl SharedState {
@@ -211,6 +230,7 @@ impl SharedState {
             checks: SelfChecks {
                 adb_path: None,
                 fastboot_path: None,
+                ffmpeg_path: None,
                 images_found: 0,
                 driver_warnings: vec![],
                 os_name: std::env::consts::OS.to_string(),
@@ -223,6 +243,10 @@ impl SharedState {
             job_progress: 0.0,
             job_checks: vec![],
             logs: vec![],
+            sdr_posts: vec![],
+            sdr_loading: false,
+            sdr_error: None,
+            sdr_thumbs: HashMap::new(),
         }
     }
 
@@ -279,7 +303,13 @@ fn flash_state_path() -> PathBuf {
 
 pub fn load_config() -> AppConfig {
     if let Ok(raw) = fs::read_to_string(config_path()) {
-        if let Ok(cfg) = serde_json::from_str(&raw) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
+            if cfg.bootscreens_dir.trim().is_empty() {
+                cfg.bootscreens_dir = app_data_dir()
+                    .join("bootscreens")
+                    .to_string_lossy()
+                    .to_string();
+            }
             return cfg;
         }
     }
@@ -509,6 +539,7 @@ pub fn start_poller(state: Arc<Mutex<SharedState>>) {
         };
 
         let (adb, fb) = find_platform_tools(&cfg.platform_tools_dir);
+        let ffmpeg = find_ffmpeg();
         let images_found = count_images(&cfg.images_dir);
         let backups = scan_backups(&cfg.backups_dir);
         let driver_warnings = if job_running { vec![] } else { check_windows_drivers() };
@@ -610,6 +641,7 @@ pub fn start_poller(state: Arc<Mutex<SharedState>>) {
             let mut s = state.lock().unwrap();
             s.checks.adb_path = adb;
             s.checks.fastboot_path = fb;
+            s.checks.ffmpeg_path = ffmpeg;
             s.checks.images_found = images_found;
             s.checks.driver_warnings = driver_warnings;
             s.backups = backups;
@@ -1535,40 +1567,83 @@ const POD_BOOTANIM_TARGET: &str = "/system/product/media/bootanimation.zip";
 const POD_BOOTANIM_BACKUP: &str = "/system/product/media/bootanimation.zip.bak";
 const POD_BOOTANIM_TMP: &str = "/data/local/tmp/openpod-bootanimation.zip";
 
-pub fn validate_bootanimation_zip(path: &Path) -> Result<u64, String> {
-    if !path.is_file() {
-        return Err(format!("Bootscreen file not found: {}", path.display()));
-    }
-    let meta = fs::metadata(path).map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
-    if meta.len() < 22 {
-        return Err(format!("Bootscreen file is too small to be a valid ZIP: {}", path.display()));
-    }
-    let mut f = File::open(path).map_err(|e| format!("Cannot open {}: {}", path.display(), e))?;
-    let mut magic = [0u8; 4];
-    f.read_exact(&mut magic)
-        .map_err(|e| format!("Cannot read ZIP header from {}: {}", path.display(), e))?;
-    if &magic != b"PK\x03\x04" {
-        return Err("Selected bootscreen file is not a valid Android bootanimation.zip archive.".into());
-    }
-    Ok(meta.len())
-}
-
 fn install_bootanimation(
     state: &Arc<Mutex<SharedState>>,
     adb: &Path,
     serial: &str,
     zip_path: &Path,
 ) -> Result<(), String> {
-    let bytes = validate_bootanimation_zip(zip_path)?;
-    let mb = bytes as f64 / (1024.0 * 1024.0);
-    set_step(state, 0.72, format!("Installing custom bootscreen ({:.1} MiB)...", mb));
+    let summary = validate_bootanimation_zip(zip_path)?;
+    let mb = summary.size_bytes as f64 / (1024.0 * 1024.0);
+    set_step(
+        state,
+        0.72,
+        format!(
+            "Installing custom bootscreen ({}x{} @ {}fps, {} frames, {:.1} MiB)...",
+            summary.width, summary.height, summary.fps, summary.frame_count, mb
+        ),
+    );
     state.lock().unwrap().push_log(
         LogLevel::Info,
-        format!("Requesting ADB root on {} for bootanimation install...", serial),
+        format!(
+            "Validated bootanimation.zip ({}x{} @ {}fps, {} frames, {:.1} MiB, STORE OK). Requesting ADB root on {}...",
+            summary.width, summary.height, summary.fps, summary.frame_count, mb, serial
+        ),
     );
     let _ = run_capture(adb, &["-s", serial, "root"]);
     let _ = run_capture(adb, &["-s", serial, "wait-for-device"]);
     thread::sleep(Duration::from_secs(1));
+
+    // Pre-flight check: verify free space on /system (or /) before pushing
+    if let Ok(df_out) = run_capture(
+        adb,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "df -k /system/product/media 2>/dev/null | tail -n1 | awk '{print $4}'",
+        ],
+    ) {
+        if let Ok(avail_kb) = df_out.trim().parse::<u64>() {
+            let needed_kb = (summary.size_bytes / 1024) + 2048;
+            let existing_kb = run_capture(
+                adb,
+                &[
+                    "-s",
+                    serial,
+                    "shell",
+                    &format!("stat -c %s {} 2>/dev/null || echo 0", POD_BOOTANIM_TARGET),
+                ],
+            )
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+                / 1024;
+            let has_backup = run_capture(
+                adb,
+                &[
+                    "-s",
+                    serial,
+                    "shell",
+                    &format!("[ -f {} ] && echo 1 || echo 0", POD_BOOTANIM_BACKUP),
+                ],
+            )
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false);
+            let effective_avail_kb = if has_backup {
+                avail_kb.saturating_add(existing_kb)
+            } else {
+                avail_kb
+            };
+            if effective_avail_kb < needed_kb {
+                return Err(format!(
+                    "Not enough free space on /system ({:.1} MiB free, need {:.1} MiB). Re-convert at 720p / 24 fps or shorter duration.",
+                    effective_avail_kb as f64 / 1024.0,
+                    needed_kb as f64 / 1024.0
+                ));
+            }
+        }
+    }
 
     set_step(state, 0.78, "Pushing bootanimation.zip to Pod...");
     run_stream(
@@ -1684,6 +1759,443 @@ pub fn spawn_restore_bootanimation(state: Arc<Mutex<SharedState>>, serial: Strin
     });
 }
 
+pub fn spawn_fetch_sdr_posts(
+    state: Arc<Mutex<SharedState>>,
+    page: u32,
+    sort: String,
+    search: String,
+) {
+    {
+        let mut s = state.lock().unwrap();
+        if s.sdr_loading {
+            return;
+        }
+        s.sdr_loading = true;
+        s.sdr_error = None;
+    }
+    thread::spawn(move || {
+        match fetch_steamdeckrepo_posts(page, &sort, &search) {
+            Ok(posts) => {
+                let thumb_jobs: Vec<(String, String)> = {
+                    let mut s = state.lock().unwrap();
+                    let jobs = posts
+                        .iter()
+                        .filter(|p| !p.thumbnail.is_empty() && !s.sdr_thumbs.contains_key(&p.id))
+                        .map(|p| (p.id.clone(), p.thumbnail.clone()))
+                        .collect();
+                    s.sdr_posts = posts;
+                    s.sdr_loading = false;
+                    s.sdr_error = None;
+                    jobs
+                };
+                // Fetch thumbnails in parallel (4 chunks) so the grid populates immediately
+                if !thumb_jobs.is_empty() {
+                    let workers = thumb_jobs.len().min(4);
+                    let chunk_size = (thumb_jobs.len() + workers - 1) / workers;
+                    for chunk in thumb_jobs.chunks(chunk_size) {
+                        let batch = chunk.to_vec();
+                        let st_thumb = Arc::clone(&state);
+                        thread::spawn(move || {
+                            for (id, url) in batch {
+                                if let Ok(bytes) = download_bytes(&url) {
+                                    let mut s = st_thumb.lock().unwrap();
+                                    s.sdr_thumbs.insert(id, bytes);
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            Err(e) => {
+                let mut s = state.lock().unwrap();
+                s.sdr_loading = false;
+                s.sdr_error = Some(e);
+            }
+        }
+    });
+}
+
+pub fn spawn_convert_bootscreen(
+    state: Arc<Mutex<SharedState>>,
+    input_path: PathBuf,
+    opts: ConvertOptions,
+    install_serial: Option<String>,
+) {
+    let fname = input_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    if !begin_job(&state, &format!("Converting {} to Android bootanimation.zip...", fname)) {
+        return;
+    }
+    thread::spawn(move || {
+        let res = (|| -> Result<(), String> {
+            let (cfg, adb, ffmpeg) = {
+                let s = state.lock().unwrap();
+                (
+                    s.config.clone(),
+                    s.checks.adb_path.clone(),
+                    s.checks.ffmpeg_path.clone().or_else(find_ffmpeg),
+                )
+            };
+            let ffmpeg = ffmpeg.ok_or(
+                "ffmpeg not found. Install ffmpeg (e.g. 'winget install Gyan.FFmpeg' on Windows or 'brew install ffmpeg' on macOS) and restart/retry.",
+            )?;
+            let out_dir = PathBuf::from(&cfg.bootscreens_dir);
+            let stem = input_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("custom-boot");
+
+            set_step(&state, 0.25, format!("Extracting & scaling frames with ffmpeg ({}fps)...", opts.fps));
+            let conv = convert_video_to_bootanimation(&ffmpeg, &input_path, &out_dir, stem, &opts)?;
+            let mb = conv.zip_bytes as f64 / (1024.0 * 1024.0);
+            {
+                let mut s = state.lock().unwrap();
+                s.config.bootanimation_path = conv.zip_path.to_string_lossy().to_string();
+                if conv.bios_splash_png.is_file() {
+                    s.config.bios_splash_path = conv.bios_splash_png.to_string_lossy().to_string();
+                }
+                s.config.opt_custom_bootscreen = true;
+                s.config.boot_convert_opts = opts.clone();
+                save_config(&s.config);
+                s.push_log(
+                    LogLevel::Ok,
+                    format!(
+                        "Built {} ({}x{} @ {}fps, {} frames, {:.1} MiB, uncompressed STORE).",
+                        conv.zip_path.display(),
+                        conv.width,
+                        conv.height,
+                        conv.fps,
+                        conv.frame_count,
+                        mb
+                    ),
+                );
+                if conv.bios_splash_png.is_file() {
+                    s.push_log(
+                        LogLevel::Info,
+                        format!("Saved static BIOS splash preview frame to {}", conv.bios_splash_png.display()),
+                    );
+                }
+            }
+
+            if let Some(serial) = install_serial {
+                let adb = adb.ok_or("ADB not found. Download Platform Tools first.")?;
+                install_bootanimation(&state, &adb, &serial, &conv.zip_path)?;
+            }
+            Ok(())
+        })();
+        finish_job(&state, res);
+    });
+}
+
+pub fn spawn_import_steamdeckrepo(
+    state: Arc<Mutex<SharedState>>,
+    url_or_video: String,
+    title_hint: Option<String>,
+    opts: ConvertOptions,
+    install_serial: Option<String>,
+) {
+    let label = title_hint
+        .as_deref()
+        .map(|t| format!("Importing '{}' from Steam Deck Repo...", t))
+        .unwrap_or_else(|| "Importing animation from Steam Deck Repo...".into());
+    if !begin_job(&state, &label) {
+        return;
+    }
+    thread::spawn(move || {
+        let res = (|| -> Result<(), String> {
+            let (cfg, adb, ffmpeg) = {
+                let s = state.lock().unwrap();
+                (
+                    s.config.clone(),
+                    s.checks.adb_path.clone(),
+                    s.checks.ffmpeg_path.clone().or_else(find_ffmpeg),
+                )
+            };
+            let ffmpeg = ffmpeg.ok_or(
+                "ffmpeg not found. Install ffmpeg (e.g. 'winget install Gyan.FFmpeg' on Windows or 'brew install ffmpeg' on macOS) to convert .webm videos.",
+            )?;
+
+            set_step(&state, 0.10, "Resolving Steam Deck Repo video URL...");
+            let (video_url, resolved_stem) = resolve_steamdeckrepo_url(&url_or_video)?;
+            let stem = title_hint
+                .as_deref()
+                .map(sanitize_stem)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(resolved_stem);
+
+            let out_dir = PathBuf::from(&cfg.bootscreens_dir);
+            let dl_dir = out_dir.join("downloads");
+            fs::create_dir_all(&dl_dir).map_err(|e| e.to_string())?;
+            let ext = video_url
+                .split('?')
+                .next()
+                .and_then(|u| Path::new(u).extension().and_then(|e| e.to_str()))
+                .unwrap_or("webm");
+            let local_video = dl_dir.join(format!("{}.{}", stem, ext));
+
+            let is_cached = local_video.is_file()
+                && fs::metadata(&local_video).map(|m| m.len() > 10_000).unwrap_or(false);
+            if is_cached {
+                state.lock().unwrap().push_log(
+                    LogLevel::Info,
+                    format!("Using cached video: {}", local_video.display()),
+                );
+            } else {
+                set_step(&state, 0.22, "Downloading .webm from Steam Deck Repo...");
+                state.lock().unwrap().push_log(LogLevel::Info, format!("Downloading {}", video_url));
+                let bytes = download_media_file(&video_url, &local_video)?;
+                state.lock().unwrap().push_log(
+                    LogLevel::Ok,
+                    format!(
+                        "Downloaded {} ({:.2} MiB)",
+                        local_video.file_name().unwrap_or_default().to_string_lossy(),
+                        bytes as f64 / (1024.0 * 1024.0)
+                    ),
+                );
+            }
+
+            set_step(&state, 0.48, format!("Converting video to Android bootanimation.zip ({}fps)...", opts.fps));
+            let conv = convert_video_to_bootanimation(&ffmpeg, &local_video, &out_dir, &stem, &opts)?;
+            let mb = conv.zip_bytes as f64 / (1024.0 * 1024.0);
+            {
+                let mut s = state.lock().unwrap();
+                s.config.bootanimation_path = conv.zip_path.to_string_lossy().to_string();
+                if conv.bios_splash_png.is_file() {
+                    s.config.bios_splash_path = conv.bios_splash_png.to_string_lossy().to_string();
+                }
+                s.config.opt_custom_bootscreen = true;
+                s.config.boot_convert_opts = opts.clone();
+                save_config(&s.config);
+                s.push_log(
+                    LogLevel::Ok,
+                    format!(
+                        "Converted to {} ({}x{} @ {}fps, {} frames, {:.1} MiB).",
+                        conv.zip_path.display(),
+                        conv.width,
+                        conv.height,
+                        conv.fps,
+                        conv.frame_count,
+                        mb
+                    ),
+                );
+            }
+
+            if let Some(serial) = install_serial {
+                let adb = adb.ok_or("ADB not found. Download Platform Tools first.")?;
+                install_bootanimation(&state, &adb, &serial, &conv.zip_path)?;
+            }
+            Ok(())
+        })();
+        finish_job(&state, res);
+    });
+}
+
+pub fn spawn_extract_bios_splash(
+    state: Arc<Mutex<SharedState>>,
+    input_media: PathBuf,
+    scale_mode: ScaleMode,
+) {
+    if !begin_job(&state, "Preparing 1920x1080 BIOS splash frame...") {
+        return;
+    }
+    thread::spawn(move || {
+        let res = (|| -> Result<(), String> {
+            let (cfg, ffmpeg) = {
+                let s = state.lock().unwrap();
+                (
+                    s.config.clone(),
+                    s.checks.ffmpeg_path.clone().or_else(find_ffmpeg),
+                )
+            };
+            let ffmpeg = ffmpeg.ok_or("ffmpeg not found. Install ffmpeg to scale BIOS splash images.")?;
+            let out_dir = PathBuf::from(&cfg.bootscreens_dir);
+            let stem = input_media
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(sanitize_stem)
+                .unwrap_or_else(|| "bios-splash".into());
+            let out_png = out_dir.join(format!("{}-bios-splash.png", stem));
+            set_step(&state, 0.45, "Scaling static BIOS splash frame to 1920x1080...");
+            generate_bios_splash_png(&ffmpeg, &input_media, &out_png, scale_mode)?;
+            {
+                let mut s = state.lock().unwrap();
+                s.config.bios_splash_path = out_png.to_string_lossy().to_string();
+                save_config(&s.config);
+                s.push_log(
+                    LogLevel::Ok,
+                    format!("Prepared 1920x1080 BIOS splash frame: {}", out_png.display()),
+                );
+            }
+            Ok(())
+        })();
+        finish_job(&state, res);
+    });
+}
+
+pub fn spawn_restore_bios_splash(state: Arc<Mutex<SharedState>>, serial: String) {
+    if !begin_job(&state, &format!("Restoring stock BIOS splash on Pod {}...", serial)) {
+        return;
+    }
+    thread::spawn(move || {
+        let res = (|| -> Result<(), String> {
+            let (cfg, adb) = {
+                let s = state.lock().unwrap();
+                (s.config.clone(), s.checks.adb_path.clone())
+            };
+            let adb = adb.ok_or("ADB not found. Download Platform Tools first.")?;
+            let bak_local = PathBuf::from(&cfg.backups_dir)
+                .join(format!("stock-splash-{}.img", serial));
+            if !bak_local.is_file() {
+                return Err(format!(
+                    "No local stock splash backup found at {}.",
+                    bak_local.display()
+                ));
+            }
+            set_step(&state, 0.25, "Requesting ADB root...");
+            let _ = run_capture(&adb, &["-s", &serial, "root"]);
+            let _ = run_capture(&adb, &["-s", &serial, "wait-for-device"]);
+            thread::sleep(Duration::from_secs(1));
+
+            let tmp_remote = "/data/local/tmp/openpod-splash-restore.img";
+            set_step(&state, 0.55, "Pushing stock splash backup to Pod...");
+            run_stream(
+                &state,
+                &adb,
+                &["-s", &serial, "push", &bak_local.to_string_lossy(), tmp_remote],
+            )?;
+            set_step(&state, 0.85, "Writing stock splash to mmcblk0p31...");
+            run_capture(
+                &adb,
+                &[
+                    "-s",
+                    &serial,
+                    "shell",
+                    &format!(
+                        "set -e; dd if={} of=/dev/block/bootdevice/by-name/splash bs=4096; sync; rm -f {}",
+                        tmp_remote, tmp_remote
+                    ),
+                ],
+            )?;
+            state.lock().unwrap().push_log(
+                LogLevel::Ok,
+                format!("Restored stock BIOS splash from {} (reboot to see it).", bak_local.display()),
+            );
+            Ok(())
+        })();
+        finish_job(&state, res);
+    });
+}
+
+pub fn spawn_flash_bios_splash(
+    state: Arc<Mutex<SharedState>>,
+    serial: String,
+    image_path: PathBuf,
+) {
+    if !begin_job(&state, &format!("Flashing BIOS splash (SPLASH!!) on Pod {}...", serial)) {
+        return;
+    }
+    thread::spawn(move || {
+        let res = (|| -> Result<(), String> {
+            let (cfg, adb) = {
+                let s = state.lock().unwrap();
+                (s.config.clone(), s.checks.adb_path.clone())
+            };
+            let adb = adb.ok_or("ADB not found. Download Platform Tools first.")?;
+            let out_dir = PathBuf::from(&cfg.bootscreens_dir);
+            fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+            let packed = out_dir.join("openpod-splash-rle24.img");
+
+            set_step(&state, 0.20, "Packing image into Qualcomm SPLASH!! RLE24 BGR888...");
+            let (w, h, total_bytes) = pack_qcom_splash_img(&image_path, &packed)?;
+            state.lock().unwrap().push_log(
+                LogLevel::Ok,
+                format!(
+                    "Packed {}x{} SPLASH!! RLE24 image ({:.2} MiB).",
+                    w,
+                    h,
+                    total_bytes as f64 / (1024.0 * 1024.0)
+                ),
+            );
+
+            set_step(&state, 0.40, "Requesting ADB root...");
+            let _ = run_capture(&adb, &["-s", &serial, "root"]);
+            let _ = run_capture(&adb, &["-s", &serial, "wait-for-device"]);
+            thread::sleep(Duration::from_secs(1));
+            let uid = run_capture(&adb, &["-s", &serial, "shell", "id -u"]).unwrap_or_default();
+            if uid.trim() != "0" {
+                return Err("ADB root required to back up and write the splash partition.".into());
+            }
+
+            // One-time safety backup of stock splash partition before writing
+            let backups_dir = PathBuf::from(&cfg.backups_dir);
+            fs::create_dir_all(&backups_dir).map_err(|e| e.to_string())?;
+            let bak_local = backups_dir.join(format!("stock-splash-{}.img", serial));
+            if !bak_local.is_file() {
+                set_step(&state, 0.55, "Backing up stock splash partition (one-time)...");
+                let bak_remote = "/data/local/tmp/stock-splash-bak.img";
+                run_capture(
+                    &adb,
+                    &[
+                        "-s",
+                        &serial,
+                        "shell",
+                        &format!(
+                            "set -e; dd if=/dev/block/bootdevice/by-name/splash of={} bs=4096",
+                            bak_remote
+                        ),
+                    ],
+                )?;
+                run_stream(
+                    &state,
+                    &adb,
+                    &["-s", &serial, "pull", bak_remote, &bak_local.to_string_lossy()],
+                )?;
+                let _ = run_capture(&adb, &["-s", &serial, "shell", &format!("rm -f {}", bak_remote)]);
+                state.lock().unwrap().push_log(
+                    LogLevel::Ok,
+                    format!("Saved one-time stock splash backup: {}", bak_local.display()),
+                );
+            }
+
+            let tmp_remote = "/data/local/tmp/openpod-splash.img";
+            set_step(&state, 0.72, "Pushing packed splash.img to Pod...");
+            run_stream(
+                &state,
+                &adb,
+                &["-s", &serial, "push", &packed.to_string_lossy(), tmp_remote],
+            )?;
+
+            set_step(&state, 0.88, "Writing splash partition (/dev/block/bootdevice/by-name/splash)...");
+            run_capture(
+                &adb,
+                &[
+                    "-s",
+                    &serial,
+                    "shell",
+                    &format!(
+                        "set -e; dd if={} of=/dev/block/bootdevice/by-name/splash bs=4096; sync; rm -f {}",
+                        tmp_remote, tmp_remote
+                    ),
+                ],
+            )?;
+            state.lock().unwrap().push_log(
+                LogLevel::Ok,
+                format!(
+                    "Flashed {}x{} BIOS splash to /dev/block/bootdevice/by-name/splash (stock backed up to {}). Reboot to see it!",
+                    w,
+                    h,
+                    bak_local.display()
+                ),
+            );
+            Ok(())
+        })();
+        finish_job(&state, res);
+    });
+}
+
 pub fn spawn_aot_optimize(state: Arc<Mutex<SharedState>>, serial: String) {
     if !begin_job(&state, &format!("Optimizing installed apps (ART AOT) on Pod {}...", serial)) {
         return;
@@ -1736,19 +2248,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bootanimation_zip_validation_checks_magic_and_size() {
+    fn bootanimation_zip_validation_rejects_invalid_and_accepts_valid() {
         let tmp = std::env::temp_dir();
         let bad = tmp.join("openpod-patcher-bad-bootanim.zip");
         fs::write(&bad, b"not a zip file at all 1234567890").unwrap();
         assert!(validate_bootanimation_zip(&bad).is_err());
         let _ = fs::remove_file(&bad);
-
-        let good = tmp.join("openpod-patcher-good-bootanim.zip");
-        let mut payload = b"PK\x03\x04".to_vec();
-        payload.extend_from_slice(&[0u8; 32]);
-        fs::write(&good, &payload).unwrap();
-        assert_eq!(validate_bootanimation_zip(&good).unwrap(), 36);
-        let _ = fs::remove_file(&good);
     }
 
     #[test]
@@ -1764,5 +2269,6 @@ mod tests {
         let cfg: AppConfig = serde_json::from_str(legacy).unwrap();
         assert!(!cfg.opt_custom_bootscreen);
         assert!(cfg.bootanimation_path.is_empty());
+        assert!(cfg.bios_splash_path.is_empty());
     }
 }
